@@ -5,7 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SKIPPED="$(mktemp)"
 IGNORED="$(mktemp)"
 MISSING="$(mktemp)"
-trap 'rm -f "$SKIPPED" "$IGNORED" "$MISSING"' EXIT
+DRIFTED="$(mktemp)"
+trap 'rm -f "$SKIPPED" "$IGNORED" "$MISSING" "$DRIFTED"' EXIT
+
+# Claude Code の設定に、そのマシンでだけ足す設定（上乗せ）があれば合成して配る。
+# 上乗せは特定のマシンの環境に合わせた設定なので、公開するこのリポジトリには置かない。
+CLAUDE_OVERLAY="${CLAUDE_SETTINGS_OVERLAY:-${XDG_CONFIG_HOME:-$HOME/.config}/claude/settings.overlay.json}"
+CLAUDE_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/claude-settings.sha256"
 
 # --check: リンクを作らず、まだ $HOME に配られていないものを列挙して終わる。
 # 配る条件をこのスクリプトの外に写すと、判定だけが古びて嘘をつくため、
@@ -50,6 +56,46 @@ function make_link () {
     fi
 }
 
+# 共通の設定と上乗せを合成し、リンクではなく実ファイルとして書き出す。
+# オブジェクトは再帰的に合わせ、配列は共通の後ろに上乗せの要素を足す（重複は足さない）。
+# 合成した中身のハッシュを控え、次に書き出す前に照合する。違っていれば
+# Claude Code や人が書き換えたものなので、上書きせずに知らせる。
+function build_claude_settings () {
+    src=$1
+    dst=$2
+
+    if [[ $MODE == check ]]; then
+        [[ -e $dst ]] || echo "$dst" >> "$MISSING"
+        return 0
+    fi
+
+    if [[ -e $dst && ! -L $dst ]]; then
+        current=$(shasum -a 256 < "$dst" | cut -d' ' -f1)
+        recorded=$(cat "$CLAUDE_STATE" 2>/dev/null || true)
+        if [[ $current != "$recorded" ]]; then
+            echo "$dst has changed since it was generated. Skipping..."
+            echo "$dst" >> "$DRIFTED"
+            return 0
+        fi
+    fi
+
+    merged=$(jq -n --slurpfile base "$src" --slurpfile over "$CLAUDE_OVERLAY" '
+        def merge(a; b):
+            if (a | type) == "object" and (b | type) == "object" then
+                reduce (b | keys_unsorted[]) as $k (a; .[$k] = merge(a[$k]; b[$k]))
+            elif (a | type) == "array" and (b | type) == "array" then a + (b - a)
+            elif b == null then a
+            else b end;
+        merge($base[0]; $over[0])')
+
+    mkdir -p "$(dirname "$dst")" "$(dirname "$CLAUDE_STATE")"
+    # リンクのまま書き込むと、リンク先のこのリポジトリのファイルが書き換わる
+    rm -f "$dst"
+    printf '%s\n' "$merged" > "$dst"
+    shasum -a 256 < "$dst" | cut -d' ' -f1 > "$CLAUDE_STATE"
+    echo "$src + $CLAUDE_OVERLAY -> $dst"
+}
+
 find "${SCRIPT_DIR}" \( -type f -o -type l \) | while read -r dotfile; do
     relpath="${dotfile#"$SCRIPT_DIR"/}"
     # 配るのはドットで始まる要素を含むものだけ。判定は SCRIPT_DIR からの相対パスで行う。
@@ -62,6 +108,11 @@ find "${SCRIPT_DIR}" \( -type f -o -type l \) | while read -r dotfile; do
     grep -qxF "${dotfile#"$SCRIPT_DIR"/}" "$IGNORED" && continue
     # karabiner はこのあとディレクトリごとリンクするので、配下は個別に扱わない
     [[ "$dotfile" == "${SCRIPT_DIR}/.config/karabiner"* ]] && continue
+
+    if [[ "$relpath" == ".claude/settings.json" && -f "$CLAUDE_OVERLAY" ]]; then
+        build_claude_settings "$dotfile" "${HOME}/${relpath}"
+        continue
+    fi
 
     make_link "$dotfile" "${HOME}/${dotfile#"$SCRIPT_DIR"/}"
 done
@@ -95,4 +146,12 @@ if [[ -s "$SKIPPED" ]]; then
     echo "警告: 次のファイルは実体が存在するためリンクしませんでした。"
     echo "      このリポジトリの管理外にあり、変更が差分として追えません。"
     sed 's/^/      /' "$SKIPPED"
+fi
+
+if [[ -s "$DRIFTED" ]]; then
+    echo
+    echo "警告: 次のファイルは合成した後に書き換えられているため、上書きしませんでした。"
+    echo "      残したい変更は、このリポジトリか上乗せ（$CLAUDE_OVERLAY）に移してから"
+    echo "      ファイルを消して、もう一度実行してください。"
+    sed 's/^/      /' "$DRIFTED"
 fi

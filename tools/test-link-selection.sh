@@ -30,8 +30,9 @@ fail=0
 isolated() {  # isolated <home> <command...>
   local home=$1
   shift
-  HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+  HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  CLAUDE_SETTINGS_OVERLAY= \
     "$@"
 }
 
@@ -184,6 +185,70 @@ check_set "worktree の .git（ファイル）を配らない" "$wt" <<'EOF'
 .config/karabiner
 .zshrc
 EOF
+
+# ------------------------------------------------ Claude Code の設定の上乗せ
+
+# 上乗せがあるマシンでだけ、共通の設定と合成した実ファイルを配る。
+# 無いマシンでは、ほかのファイルと同じくリンクを張る。
+expect() {  # expect <説明> <条件...>
+  local desc=$1
+  shift
+  if "$@"; then
+    pass=$((pass + 1))
+  else
+    printf 'NG   %s\n' "$desc"
+    fail=$((fail + 1))
+  fi
+}
+
+cs="$tmp/claude-settings/wt"
+mkdir -p "$cs/.claude"
+cp "$LINK_SH" "$cs/link.sh"
+printf '%s\n' '{"model":"base","permissions":{"allow":["Read","Grep"],"deny":["Bash(sudo:*)"]}}' \
+  > "$cs/.claude/settings.json"
+isolated "$ISO" git -C "$cs" init -q 2>/dev/null
+base_before=$(cat "$cs/.claude/settings.json")
+
+# 上乗せが無いマシン
+plain_home=$(mktemp -d "$tmp/home.XXXXXX")
+mkdir -p "$plain_home/.config"
+isolated "$plain_home" bash "$cs/link.sh" >/dev/null 2>&1
+expect "上乗せが無ければ settings.json はリンクになる" test -L "$plain_home/.claude/settings.json"
+
+# 上乗せがあるマシン
+over_home=$(mktemp -d "$tmp/home.XXXXXX")
+mkdir -p "$over_home/.config/claude"
+printf '%s\n' '{"model":"overlay","permissions":{"allow":["Grep","Bash(go test:*)"]},"sandbox":{"enabled":true}}' \
+  > "$over_home/.config/claude/settings.overlay.json"
+dst="$over_home/.claude/settings.json"
+
+missing=$(isolated "$over_home" bash "$cs/link.sh" --check 2>/dev/null)
+printf '%s\n' "$missing" | grep -qxF "$dst"
+expect "上乗せがあるとき --check は未作成の settings.json を挙げる" test $? -eq 0
+
+# 前の手順で一度リンクが張られた状態から始めて、リンク先を書き換えないことも確かめる
+mkdir -p "$over_home/.claude"
+ln -s "$cs/.claude/settings.json" "$dst"
+isolated "$over_home" bash "$cs/link.sh" >/dev/null 2>&1
+expect "上乗せがあれば settings.json は実ファイルになる" test -f "$dst" -a ! -L "$dst"
+expect "リンク先だった共通の設定は書き換えない" test "$(cat "$cs/.claude/settings.json")" = "$base_before"
+expect "スカラーは上乗せの値になる" test "$(jq -r .model "$dst")" = "overlay"
+expect "配列は共通の後ろに上乗せを重複なく足す" \
+  test "$(jq -c .permissions.allow "$dst")" = '["Read","Grep","Bash(go test:*)"]'
+expect "上乗せに無いキーは共通の値を残す" test "$(jq -c .permissions.deny "$dst")" = '["Bash(sudo:*)"]'
+expect "上乗せにだけあるキーは足される" test "$(jq -r .sandbox.enabled "$dst")" = "true"
+
+# 書き換えられていなければ、次の実行で作り直す
+printf '%s\n' '{"model":"base2","permissions":{"allow":["Read"],"deny":[]}}' > "$cs/.claude/settings.json"
+isolated "$over_home" bash "$cs/link.sh" >/dev/null 2>&1
+expect "合成後に変更が無ければ作り直す" test "$(jq -r .permissions.allow[0] "$dst")" = "Read"
+
+# 書き換えられていたら、上書きせずに残す
+printf '%s\n' '{"model":"edited"}' > "$dst"
+out=$(isolated "$over_home" bash "$cs/link.sh" 2>&1)
+expect "合成後に書き換えられた settings.json は上書きしない" test "$(jq -r .model "$dst")" = "edited"
+printf '%s\n' "$out" | grep -qF "上書きしませんでした"
+expect "上書きしなかったことを知らせる" test $? -eq 0
 
 printf '\n%s 件中 %s 件が期待どおり' "$((pass + fail))" "$pass"
 if [ "$fail" -gt 0 ]; then

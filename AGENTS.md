@@ -25,6 +25,8 @@ Brewfileの更新後は `brew bundle install --upgrade --global && brew bundle c
 
 `$HOME/.local/bin/` 配下にリンクされたファイルには自動で実行権限が付与される。
 
+`~/.config/claude/settings.overlay.json` があるマシンでは、`.claude/settings.json` だけはリンクせず、上乗せと合成した実ファイルを `~/.claude/settings.json` に書き出す。上乗せはそのマシンの環境に合わせた設定で、このリポジトリには置かない。合成した中身のハッシュを `~/.local/state/dotfiles/claude-settings.sha256` に控え、書き出した後に変更されていたら上書きしない。
+
 ### XDG Base Directory
 
 `.zshenv` でXDG環境変数を設定。設定ファイルは `.config/` 配下にXDG準拠で配置:
