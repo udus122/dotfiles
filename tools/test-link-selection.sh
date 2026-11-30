@@ -229,6 +229,9 @@ expect "上乗せがあるとき --check は未作成の settings.json を挙げ
 # 前の手順で一度リンクが張られた状態から始めて、リンク先を書き換えないことも確かめる
 mkdir -p "$over_home/.claude"
 ln -s "$cs/.claude/settings.json" "$dst"
+missing=$(isolated "$over_home" bash "$cs/link.sh" --check 2>/dev/null)
+printf '%s\n' "$missing" | grep -qxF "$dst"
+expect "上乗せがあるのにリンクのままなら --check が挙げる" test $? -eq 0
 isolated "$over_home" bash "$cs/link.sh" >/dev/null 2>&1
 expect "上乗せがあれば settings.json は実ファイルになる" test -f "$dst" -a ! -L "$dst"
 expect "リンク先だった共通の設定は書き換えない" test "$(cat "$cs/.claude/settings.json")" = "$base_before"

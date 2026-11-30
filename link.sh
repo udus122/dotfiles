@@ -64,8 +64,9 @@ function build_claude_settings () {
     src=$1
     dst=$2
 
+    # リンクのまま残っていれば、上乗せはまだ反映されていない
     if [[ $MODE == check ]]; then
-        [[ -e $dst ]] || echo "$dst" >> "$MISSING"
+        [[ -e $dst && ! -L $dst ]] || echo "$dst" >> "$MISSING"
         return 0
     fi
 
