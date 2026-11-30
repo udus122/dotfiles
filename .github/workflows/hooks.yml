@@ -34,6 +34,13 @@ jobs:
       - name: PR レビューゲートの判定表
         run: ./tools/test-check-pr-review.sh
 
+  block-dangerous:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 破壊的コマンドのガードの判定表
+        run: ./tools/test-block-dangerous.sh
+
   knowledge-ref:
     runs-on: ubuntu-latest
     steps:
