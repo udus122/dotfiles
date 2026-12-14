@@ -20,6 +20,13 @@ jobs:
       - name: push ガードの判定表
         run: ./tools/test-check-git-push.sh
 
+  check-git-worktree:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: worktree の置き場ガードの判定表
+        run: ./tools/test-check-git-worktree.sh
+
   check-gh-pr-close:
     runs-on: ubuntu-latest
     steps:
