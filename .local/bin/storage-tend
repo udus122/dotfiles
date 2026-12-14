@@ -14,6 +14,10 @@ DRY_RUN=0
 THRESHOLD_GB=${STORAGE_TEND_THRESHOLD_GB:-100}
 # scratchpad をこの日数より前のものだけ消す
 SCRATCH_KEEP_DAYS=${STORAGE_TEND_SCRATCH_KEEP_DAYS:-7}
+# worktree の依存 (node_modules / .venv) は、これだけ触っていなければ外す
+DEPS_IDLE_DAYS=${STORAGE_TEND_DEPS_IDLE_DAYS:-7}
+# ~/ws/tmp 直下の項目は、これだけ触っていなければ消す
+WS_TMP_KEEP_DAYS=${STORAGE_TEND_WS_TMP_KEEP_DAYS:-30}
 # worktree を探す走査根。~/ws の外にある個人リポジトリも含める
 REPO_ROOTS=("$HOME/ws" "$HOME/dotfiles" "$HOME/knowledge")
 # ~/ws/ghq/<host>/<owner>/<repo>/.git が最も深く、~/ws から 5 階層
@@ -62,8 +66,42 @@ while IFS= read -r dir; do
 done < <(find /private/tmp/claude-501 -maxdepth 2 -mindepth 2 -type d -mtime "+${SCRATCH_KEEP_DAYS}" 2>/dev/null)
 
 echo
+echo "--- 触っていない worktree の依存 (${DEPS_IDLE_DAYS}日以上) ---"
+# マージ前の worktree は git-wt-clean が残す。その中の node_modules と .venv は
+# pnpm install / uv sync で作り直せるので、しばらく触っていないものから外す。
+# 依存の外で最近更新されたファイルがあるか、プロセスの cwd が中にあれば使用中とみなして残す。
+cwds=$(lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+in_use() { printf '%s\n' "$cwds" | grep -qF -- "$1"; }
+for repo in "${repos[@]}"; do
+    while IFS= read -r wt; do
+        [[ "$wt" == "$repo" || ! -d "$wt" ]] && continue
+        in_use "$wt" && { echo "SKIP (使用中): $wt"; continue; }
+        recent=$(find "$wt" \( -name node_modules -o -name .venv -o -name .git \) -prune -o -type f -mtime "-${DEPS_IDLE_DAYS}" -print -quit 2>/dev/null)
+        [[ -n "$recent" ]] && continue
+        while IFS= read -r dep; do
+            echo "remove: $dep"
+            run rm -rf "$dep"
+        done < <(find "$wt" \( -name node_modules -o -name .venv \) -type d -prune 2>/dev/null)
+    done < <(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+done
+
+echo
+echo "--- ~/ws/tmp (${WS_TMP_KEEP_DAYS}日以上触っていないもの) ---"
+if [[ -d "$HOME/ws/tmp" ]]; then
+    while IFS= read -r entry; do
+        in_use "$entry" && { echo "SKIP (使用中): $entry"; continue; }
+        # mtime は tar の展開や mv で古い値のまま置かれるので、置いた時点で更新される ctime で見る
+        recent=$(find "$entry" -ctime "-${WS_TMP_KEEP_DAYS}" -print -quit 2>/dev/null)
+        [[ -n "$recent" ]] && continue
+        echo "remove: $entry"
+        run rm -rf "$entry"
+    done < <(find "$HOME/ws/tmp" -mindepth 1 -maxdepth 1 2>/dev/null)
+fi
+
+echo
 echo "--- パッケージキャッシュ ---"
 command -v uv >/dev/null && run uv cache prune
+command -v npm >/dev/null && run npm cache clean --force
 command -v pnpm >/dev/null && run pnpm store prune
 command -v brew >/dev/null && run brew cleanup -s
 
