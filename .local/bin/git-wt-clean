@@ -153,6 +153,15 @@ for repo in "${repos[@]}"; do
             continue
         fi
 
+        # 取り込み済みでも、ビルドなどが中で動いていれば残す。detached HEAD で
+        # 切ったビルド用の worktree は最初から取り込み済みに見えるので、
+        # 実行中のプロセスごと作業フォルダを消してしまう。
+        if lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | grep -qF -- "$path"; then
+            echo "SKIP (使用中): $label  $path$place"
+            total_skipped=$((total_skipped + 1))
+            continue
+        fi
+
         # 無視されたファイルは status に出ないが、worktree remove では一緒に消える。
         # git から復元できないローカルの作業状態（ビルド成果物、ローカル DB、依存）が
         # そこに入っているので、消える件数を出して人間が止められるようにする。
